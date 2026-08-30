@@ -14,6 +14,7 @@ let package = Package(
     targets: [
         .executableTarget(name: "LimitGlowApp", dependencies: ["LimitGlowCore"]),
         .target(name: "LimitGlowCore"),
-        .testTarget(name: "LimitGlowCoreTests", dependencies: ["LimitGlowCore"], exclude: ["Fixtures"])
+        .testTarget(name: "LimitGlowCoreTests", dependencies: ["LimitGlowCore"], exclude: ["Fixtures"]),
+        .testTarget(name: "LimitGlowAppTests", dependencies: ["LimitGlowApp", "LimitGlowCore"])
     ]
 )
