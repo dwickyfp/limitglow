@@ -1,5 +1,6 @@
 import AppKit
 import LimitGlowCore
+import SwiftUI
 import Testing
 @testable import LimitGlowApp
 
@@ -34,6 +35,27 @@ struct NotchWindowControllerTests {
         #expect(input.collapsedSize == CGSize(width: 180, height: 32))
         #expect(input.expandedSize == CGSize(width: 420, height: 240))
         #expect(input.hardwareNotchHorizontalPadding == 8)
+    }
+
+    @MainActor
+    @Test("expanded hosting controller cannot resize the panel to its intrinsic height")
+    func expandedHostingControllerDoesNotResizePanel() {
+        let controller = NotchWindowController(store: UsageStore(providers: []))
+        let screen = ScreenDescriptor(
+            frame: CGRect(x: 0, y: 0, width: 1_440, height: 900),
+            safeAreaTopInset: 32,
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            backingScaleFactor: 2,
+            isBuiltIn: true
+        )
+
+        controller.update(screens: [screen])
+        controller.expand()
+
+        let hostingController = controller.panel.contentViewController as? NSHostingController<AnyView>
+        #expect(hostingController?.sizingOptions == [])
+        #expect(controller.panel.frame.height == NotchWindowController.expandedSize.height)
     }
 
     @MainActor

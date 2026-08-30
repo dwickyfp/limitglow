@@ -139,7 +139,9 @@ final class NotchWindowController {
         let content = state == .collapsed
             ? AnyView(CompactView { [weak self] in self?.expand() })
             : AnyView(ExpandedView(store: store) { [weak self] in self?.collapse() })
-        panel.contentViewController = NSHostingController(rootView: content)
+        let hostingController = NSHostingController(rootView: content)
+        hostingController.sizingOptions = []
+        panel.contentViewController = hostingController
         panel.setFrame(output.panelFrame, display: true, animate: animated)
     }
 }
