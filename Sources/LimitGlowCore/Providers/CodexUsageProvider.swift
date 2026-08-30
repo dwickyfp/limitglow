@@ -59,7 +59,7 @@ public struct CodexUsageProvider: UsageProvider {
     }
 
     private func staleSnapshot(at date: Date, otherwise error: ProviderFetchError) async throws -> UsageSnapshot {
-        guard let cached = await cache.snapshot(at: date) else {
+        guard let cached = await cache.snapshot(at: date), cached.provider == id else {
             throw error
         }
         return UsageSnapshot(provider: id, windows: cached.windows, fetchedAt: cached.fetchedAt, status: .stale)

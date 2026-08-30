@@ -41,17 +41,39 @@ struct UsageProviderTests {
         ])
     }
 
-    @Test("Authentication responses are unavailable and preserve last-good", arguments: ProviderID.allCases, [401, 403])
-    func authenticationFailure(providerID: ProviderID, statusCode: Int) async throws {
+    @Test("Authentication responses are unavailable and do not change cache", arguments: ProviderID.allCases, [(401, false), (401, true), (403, false), (403, true)])
+    func authenticationFailure(providerID: ProviderID, state: (Int, Bool)) async throws {
+        let (statusCode, hasCache) = state
         let cache = SnapshotCache(staleThreshold: 60)
         let live = cachedSnapshot(provider: providerID)
-        await cache.storeLastGood(live)
+        if hasCache { await cache.storeLastGood(live) }
         let client = MockHTTPClient(response: HTTPResponse(statusCode: statusCode, data: Data("secret-body".utf8)))
-
         let result = try await provider(id: providerID, client: client, cache: cache).fetchUsage()
-
         #expect(result == UsageSnapshot(provider: providerID, windows: [], fetchedAt: now, status: .unavailable))
-        #expect(await cache.snapshot(at: now) == live)
+        #expect(await cache.snapshot(at: now) == (hasCache ? live : nil))
+    }
+
+    @Test("Foreign cached usage is never returned as stale", arguments: ProviderID.allCases, ForeignCacheFailure.allCases)
+    func foreignCacheIsRejected(providerID: ProviderID, failure: ForeignCacheFailure) async {
+        let cache = SnapshotCache(staleThreshold: 600)
+        let foreignProvider: ProviderID = providerID == .claude ? .codex : .claude
+        await cache.storeLastGood(cachedSnapshot(provider: foreignProvider))
+        let client: MockHTTPClient
+        let authorization: @Sendable () async throws -> String
+        switch failure {
+        case .transport:
+            client = MockHTTPClient(transportFailure: ())
+            authorization = { "Bearer test-secret" }
+        case .rateLimited:
+            client = MockHTTPClient(response: HTTPResponse(statusCode: 429, data: Data()))
+            authorization = { "Bearer test-secret" }
+        case .authorization:
+            client = MockHTTPClient(response: HTTPResponse(statusCode: 200, data: Data()))
+            authorization = { throw SecretTransportError() }
+        }
+        await #expect(throws: failure.expectedError) {
+            try await provider(id: providerID, client: client, cache: cache, authorization: authorization).fetchUsage()
+        }
     }
 
     @Test("Rate limiting returns stale last-good", arguments: ProviderID.allCases)
@@ -80,7 +102,7 @@ struct UsageProviderTests {
         let cache = SnapshotCache(staleThreshold: 600)
         let live = cachedSnapshot(provider: providerID)
         await cache.storeLastGood(live)
-        let client = MockHTTPClient(error: MockHTTPClient.StubError.transport)
+        let client = MockHTTPClient(transportFailure: ())
 
         let result = try await provider(id: providerID, client: client, cache: cache).fetchUsage()
 
@@ -89,7 +111,7 @@ struct UsageProviderTests {
 
     @Test("HTTP transport failure without cache throws transport", arguments: ProviderID.allCases)
     func transportWithoutCache(providerID: ProviderID) async {
-        let client = MockHTTPClient(error: SecretTransportError())
+        let client = MockHTTPClient(transportFailure: ())
 
         await #expect(throws: ProviderFetchError.transport) {
             try await provider(id: providerID, client: client, cache: SnapshotCache(staleThreshold: 60)).fetchUsage()
@@ -117,28 +139,15 @@ struct UsageProviderTests {
         }
     }
 
-    @Test("Malformed Claude response is an error and does not populate cache")
-    func malformedClaudeWithoutCache() async throws {
+    @Test("Malformed responses are errors and do not change cache", arguments: ProviderID.allCases, [false, true])
+    func malformedResponse(providerID: ProviderID, hasCache: Bool) async throws {
+        let cache = SnapshotCache(staleThreshold: 60)
+        let live = cachedSnapshot(provider: providerID)
+        if hasCache { await cache.storeLastGood(live) }
         let client = MockHTTPClient(response: HTTPResponse(statusCode: 200, data: Data("raw-secret".utf8)))
-        let cache = SnapshotCache(staleThreshold: 60)
-
-        let result = try await claude(client: client, cache: cache).fetchUsage()
-
-        #expect(result == UsageSnapshot(provider: .claude, windows: [], fetchedAt: now, status: .error("malformed response")))
-        #expect(await cache.snapshot(at: now) == nil)
-    }
-
-    @Test("Malformed Codex response preserves last-good without reporting it live")
-    func malformedCodexWithCache() async throws {
-        let cache = SnapshotCache(staleThreshold: 60)
-        let live = cachedSnapshot(provider: .codex)
-        await cache.storeLastGood(live)
-        let client = MockHTTPClient(response: HTTPResponse(statusCode: 200, data: Data(#"{"plan_type":"unknown-token"}"#.utf8)))
-
-        let result = try await codex(client: client, cache: cache).fetchUsage()
-
-        #expect(result == UsageSnapshot(provider: .codex, windows: [], fetchedAt: now, status: .error("malformed response")))
-        #expect(await cache.snapshot(at: now) == live)
+        let result = try await provider(id: providerID, client: client, cache: cache).fetchUsage()
+        #expect(result == UsageSnapshot(provider: providerID, windows: [], fetchedAt: now, status: .error("malformed response")))
+        #expect(await cache.snapshot(at: now) == (hasCache ? live : nil))
     }
 
     @Test("Authorization failure returns stale last-good without leaking credentials", arguments: ProviderID.allCases)
@@ -187,7 +196,7 @@ struct UsageProviderTests {
         ]
         #expect(values.allSatisfy { !$0.contains("unknown-token") && !$0.contains("raw-secret") })
 
-        let client = MockHTTPClient(error: SecretTransportError())
+        let client = MockHTTPClient(transportFailure: ())
         do {
             _ = try await claude(client: client, cache: SnapshotCache(staleThreshold: 60)).fetchUsage()
             Issue.record("Expected transport failure")
@@ -220,6 +229,16 @@ struct UsageProviderTests {
 
     private func cachedSnapshot(provider: ProviderID) -> UsageSnapshot {
         UsageSnapshot(provider: provider, windows: [WindowUsage(kind: .weekly, usedPercent: 81, resetsAt: nil)], fetchedAt: now.addingTimeInterval(-10), status: .live)
+    }
+}
+
+enum ForeignCacheFailure: CaseIterable {
+    case transport, rateLimited, authorization
+    var expectedError: ProviderFetchError {
+        switch self {
+        case .rateLimited: .rateLimited
+        case .transport, .authorization: .transport
+        }
     }
 }
 

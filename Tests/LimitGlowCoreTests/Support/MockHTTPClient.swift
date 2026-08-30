@@ -12,15 +12,19 @@ actor MockHTTPClient: HTTPClient {
         case transport
     }
 
-    private let result: Result<HTTPResponse, Error>
+    private enum Outcome {
+        case response(HTTPResponse)
+        case transportFailure
+    }
+    private let outcome: Outcome
     private var requests: [RequestMetadata] = []
 
     init(response: HTTPResponse) {
-        result = .success(response)
+        outcome = .response(response)
     }
 
-    init(error: Error) {
-        result = .failure(error)
+    init(transportFailure: Void = ()) {
+        outcome = .transportFailure
     }
 
     func send(_ request: URLRequest) async throws -> HTTPResponse {
@@ -29,7 +33,10 @@ actor MockHTTPClient: HTTPClient {
             method: request.httpMethod,
             hasAuthorization: request.value(forHTTPHeaderField: "Authorization") != nil
         ))
-        return try result.get()
+        switch outcome {
+        case let .response(response): return response
+        case .transportFailure: throw StubError.transport
+        }
     }
 
     func capturedRequests() -> [RequestMetadata] {
