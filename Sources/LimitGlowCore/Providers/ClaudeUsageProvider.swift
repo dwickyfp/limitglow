@@ -30,7 +30,7 @@ public struct ClaudeUsageProvider: UsageProvider {
         do {
             request.setValue(try await authorization(), forHTTPHeaderField: "Authorization")
         } catch {
-            throw ProviderFetchError.transport
+            return try await staleSnapshot(at: fetchedAt, otherwise: .transport)
         }
 
         let response: HTTPResponse

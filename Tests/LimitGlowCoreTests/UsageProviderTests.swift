@@ -41,57 +41,79 @@ struct UsageProviderTests {
         ])
     }
 
-    @Test("Authentication responses are unavailable and are not cached", arguments: [401, 403])
-    func authenticationFailure(statusCode: Int) async throws {
-        let client = MockHTTPClient(response: HTTPResponse(statusCode: statusCode, data: Data("secret-body".utf8)))
+    @Test("Authentication responses are unavailable and preserve last-good", arguments: ProviderID.allCases, [401, 403])
+    func authenticationFailure(providerID: ProviderID, statusCode: Int) async throws {
         let cache = SnapshotCache(staleThreshold: 60)
+        let live = cachedSnapshot(provider: providerID)
+        await cache.storeLastGood(live)
+        let client = MockHTTPClient(response: HTTPResponse(statusCode: statusCode, data: Data("secret-body".utf8)))
 
-        let result = try await claude(client: client, cache: cache).fetchUsage()
+        let result = try await provider(id: providerID, client: client, cache: cache).fetchUsage()
 
-        #expect(result == UsageSnapshot(provider: .claude, windows: [], fetchedAt: now, status: .unavailable))
-        #expect(await cache.snapshot(at: now) == nil)
+        #expect(result == UsageSnapshot(provider: providerID, windows: [], fetchedAt: now, status: .unavailable))
+        #expect(await cache.snapshot(at: now) == live)
     }
 
-    @Test("Rate limiting returns stale last-good")
-    func rateLimitedWithCache() async throws {
+    @Test("Rate limiting returns stale last-good", arguments: ProviderID.allCases)
+    func rateLimitedWithCache(providerID: ProviderID) async throws {
         let cache = SnapshotCache(staleThreshold: 600)
-        let live = cachedSnapshot(provider: .codex)
+        let live = cachedSnapshot(provider: providerID)
         await cache.storeLastGood(live)
         let client = MockHTTPClient(response: HTTPResponse(statusCode: 429, data: Data("unknown-token".utf8)))
 
-        let result = try await codex(client: client, cache: cache).fetchUsage()
+        let result = try await provider(id: providerID, client: client, cache: cache).fetchUsage()
 
-        #expect(result == UsageSnapshot(provider: .codex, windows: live.windows, fetchedAt: live.fetchedAt, status: .stale))
+        #expect(result == UsageSnapshot(provider: providerID, windows: live.windows, fetchedAt: live.fetchedAt, status: .stale))
     }
 
-    @Test("Rate limiting without cache throws a typed sanitized error")
-    func rateLimitedWithoutCache() async {
+    @Test("Rate limiting without cache throws rate-limited", arguments: ProviderID.allCases)
+    func rateLimitedWithoutCache(providerID: ProviderID) async {
         let client = MockHTTPClient(response: HTTPResponse(statusCode: 429, data: Data("unknown-token".utf8)))
 
         await #expect(throws: ProviderFetchError.rateLimited) {
-            try await codex(client: client, cache: SnapshotCache(staleThreshold: 60)).fetchUsage()
+            try await provider(id: providerID, client: client, cache: SnapshotCache(staleThreshold: 60)).fetchUsage()
         }
     }
 
-    @Test("Transport failure returns stale last-good")
-    func transportWithCache() async throws {
+    @Test("HTTP transport failure returns stale last-good", arguments: ProviderID.allCases)
+    func transportWithCache(providerID: ProviderID) async throws {
         let cache = SnapshotCache(staleThreshold: 600)
-        let live = cachedSnapshot(provider: .claude)
+        let live = cachedSnapshot(provider: providerID)
         await cache.storeLastGood(live)
         let client = MockHTTPClient(error: MockHTTPClient.StubError.transport)
 
-        let result = try await claude(client: client, cache: cache).fetchUsage()
+        let result = try await provider(id: providerID, client: client, cache: cache).fetchUsage()
 
-        #expect(result.status == .stale)
-        #expect(result.windows == live.windows)
+        #expect(result == UsageSnapshot(provider: providerID, windows: live.windows, fetchedAt: live.fetchedAt, status: .stale))
     }
 
-    @Test("Transport failure without cache throws a typed sanitized error")
-    func transportWithoutCache() async {
+    @Test("HTTP transport failure without cache throws transport", arguments: ProviderID.allCases)
+    func transportWithoutCache(providerID: ProviderID) async {
         let client = MockHTTPClient(error: SecretTransportError())
 
         await #expect(throws: ProviderFetchError.transport) {
-            try await claude(client: client, cache: SnapshotCache(staleThreshold: 60)).fetchUsage()
+            try await provider(id: providerID, client: client, cache: SnapshotCache(staleThreshold: 60)).fetchUsage()
+        }
+    }
+
+    @Test("Server errors return stale last-good", arguments: ProviderID.allCases, [500, 503])
+    func serverErrorWithCache(providerID: ProviderID, statusCode: Int) async throws {
+        let cache = SnapshotCache(staleThreshold: 600)
+        let live = cachedSnapshot(provider: providerID)
+        await cache.storeLastGood(live)
+        let client = MockHTTPClient(response: HTTPResponse(statusCode: statusCode, data: Data("secret-body".utf8)))
+
+        let result = try await provider(id: providerID, client: client, cache: cache).fetchUsage()
+
+        #expect(result == UsageSnapshot(provider: providerID, windows: live.windows, fetchedAt: live.fetchedAt, status: .stale))
+    }
+
+    @Test("Server errors without cache throw transport", arguments: ProviderID.allCases, [500, 503])
+    func serverErrorWithoutCache(providerID: ProviderID, statusCode: Int) async {
+        let client = MockHTTPClient(response: HTTPResponse(statusCode: statusCode, data: Data("secret-body".utf8)))
+
+        await #expect(throws: ProviderFetchError.transport) {
+            try await provider(id: providerID, client: client, cache: SnapshotCache(staleThreshold: 60)).fetchUsage()
         }
     }
 
@@ -119,18 +141,40 @@ struct UsageProviderTests {
         #expect(await cache.snapshot(at: now) == live)
     }
 
-    @Test("Authorization supplier failures are sanitized and never send a request")
-    func authorizationFailureIsSanitized() async {
+    @Test("Authorization failure returns stale last-good without leaking credentials", arguments: ProviderID.allCases)
+    func authorizationFailureWithCache(providerID: ProviderID) async throws {
+        let cache = SnapshotCache(staleThreshold: 60)
+        let live = cachedSnapshot(provider: providerID)
+        await cache.storeLastGood(live)
         let client = MockHTTPClient(response: HTTPResponse(statusCode: 200, data: Data()))
-        let provider = ClaudeUsageProvider(
-            httpClient: client,
-            cache: SnapshotCache(staleThreshold: 60),
-            currentDate: { now },
-            authorization: { throw SecretTransportError() }
-        )
+        let provider = provider(id: providerID, client: client, cache: cache) {
+            throw SecretTransportError()
+        }
 
-        await #expect(throws: ProviderFetchError.transport) {
-            try await provider.fetchUsage()
+        let result = try await provider.fetchUsage()
+
+        #expect(result == UsageSnapshot(provider: providerID, windows: live.windows, fetchedAt: live.fetchedAt, status: .stale))
+        #expect(!String(describing: result).contains("Bearer private-token"))
+        #expect(await client.capturedRequests().isEmpty)
+    }
+
+    @Test("Authorization failure without cache throws sanitized transport", arguments: ProviderID.allCases)
+    func authorizationFailureWithoutCache(providerID: ProviderID) async {
+        let client = MockHTTPClient(response: HTTPResponse(statusCode: 200, data: Data()))
+        let provider = provider(
+            id: providerID,
+            client: client,
+            cache: SnapshotCache(staleThreshold: 60)
+        ) {
+            throw SecretTransportError()
+        }
+
+        do {
+            _ = try await provider.fetchUsage()
+            Issue.record("Expected transport failure")
+        } catch {
+            #expect(error as? ProviderFetchError == .transport)
+            #expect(!String(describing: error).contains("Bearer private-token"))
         }
         #expect(await client.capturedRequests().isEmpty)
     }
@@ -158,6 +202,20 @@ struct UsageProviderTests {
 
     private func codex(client: MockHTTPClient, cache: SnapshotCache) -> CodexUsageProvider {
         CodexUsageProvider(httpClient: client, cache: cache, currentDate: { now }, authorization: { "Bearer codex-secret" })
+    }
+
+    private func provider(
+        id: ProviderID,
+        client: MockHTTPClient,
+        cache: SnapshotCache,
+        authorization: @escaping @Sendable () async throws -> String = { "Bearer test-secret" }
+    ) -> any UsageProvider {
+        switch id {
+        case .claude:
+            ClaudeUsageProvider(httpClient: client, cache: cache, currentDate: { now }, authorization: authorization)
+        case .codex:
+            CodexUsageProvider(httpClient: client, cache: cache, currentDate: { now }, authorization: authorization)
+        }
     }
 
     private func cachedSnapshot(provider: ProviderID) -> UsageSnapshot {
