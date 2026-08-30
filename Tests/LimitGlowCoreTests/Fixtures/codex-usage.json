@@ -1,0 +1,15 @@
+{
+  "primary_window": {
+    "used_percent": 42.5,
+    "reset_at": 1743872400
+  },
+  "secondary_window": {
+    "used_percent": 28.3,
+    "reset_at": 1744300800
+  },
+  "credits": {
+    "balance": 99.5
+  },
+  "credit_balance": 1000,
+  "unknown_mvp_field": "ignored"
+}
