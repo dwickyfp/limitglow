@@ -72,26 +72,26 @@ public enum NotchGeometry {
         let footprintWidth = min(screen.width, max(collapsedSize.width, (hardwareSpan?.width ?? 0) + 2 * padding))
         let footprintHeight = min(screen.height, max(collapsedSize.height, hardwareSpan == nil ? 0 : safeTop))
 
-        let requestedSize: CGSize
-        switch input.presentationState {
-        case .collapsed:
-            requestedSize = CGSize(width: footprintWidth, height: footprintHeight)
-        case .expanded:
-            requestedSize = CGSize(
-                width: min(screen.width, max(expandedSize.width, footprintWidth)),
-                height: min(screen.height, max(expandedSize.height, footprintHeight))
-            )
-        }
-
-        let unclampedX = centerX - requestedSize.width / 2
-        let x = min(max(unclampedX, screen.minX), screen.maxX - requestedSize.width)
-        let rawFrame = CGRect(
-            x: x,
-            y: screen.maxY - requestedSize.height,
-            width: requestedSize.width,
-            height: requestedSize.height
+        let collapsedRequestedSize = CGSize(width: footprintWidth, height: footprintHeight)
+        let expandedRequestedSize = CGSize(
+            width: min(screen.width, max(expandedSize.width, footprintWidth)),
+            height: min(screen.height, max(expandedSize.height, footprintHeight))
         )
-        let panel = pixelAligned(rawFrame, scale: scale, clampedTo: screen)
+        let expandedPanel = pixelAligned(
+            size: expandedRequestedSize,
+            centerX: centerX,
+            scale: scale,
+            clampedTo: screen,
+            top: screen.maxY
+        )
+        let collapsedPanel = pixelAligned(
+            size: collapsedRequestedSize,
+            centerX: centerX,
+            scale: scale,
+            clampedTo: screen.intersection(expandedPanel),
+            top: screen.maxY
+        )
+        let panel = input.presentationState == .collapsed ? collapsedPanel : expandedPanel
         return NotchGeometryOutput(panelFrame: panel, hitZoneFrame: panel, notchKind: notchKind)
     }
 
@@ -99,15 +99,26 @@ public enum NotchGeometry {
         guard input.safeAreaTopInset.isFinite, input.safeAreaTopInset > 0,
               let left = validAuxiliary(input.auxiliaryTopLeftArea),
               let right = validAuxiliary(input.auxiliaryTopRightArea),
-              left.maxX < right.minX,
-              left.maxX >= screen.minX, right.minX <= screen.maxX else {
+              left.maxX < right.minX else {
+            return nil
+        }
+        let stripHeight = min(input.safeAreaTopInset, screen.height)
+        let topStrip = CGRect(
+            x: screen.minX,
+            y: screen.maxY - stripHeight,
+            width: screen.width,
+            height: stripHeight
+        )
+        guard left.minX >= screen.minX, right.maxX <= screen.maxX,
+              left.intersects(topStrip), right.intersects(topStrip),
+              left.minY >= topStrip.minY, right.minY >= topStrip.minY else {
             return nil
         }
         return CGRect(
             x: left.maxX,
-            y: screen.maxY - min(input.safeAreaTopInset, screen.height),
+            y: topStrip.minY,
             width: right.minX - left.maxX,
-            height: min(input.safeAreaTopInset, screen.height)
+            height: stripHeight
         )
     }
 
@@ -139,15 +150,35 @@ public enum NotchGeometry {
     }
 
     private static func validScale(_ value: CGFloat) -> CGFloat {
-        value.isFinite && value > 0 ? value : 1
+        value.isFinite && value > 0 ? min(max(value, 0.5), 8) : 1
     }
 
-    private static func pixelAligned(_ rect: CGRect, scale: CGFloat, clampedTo screen: CGRect) -> CGRect {
-        func align(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
-        let minX = min(max(align(rect.minX), screen.minX), screen.maxX)
-        let maxX = min(max(align(rect.maxX), minX), screen.maxX)
-        let minY = min(max(align(rect.minY), screen.minY), screen.maxY)
-        let maxY = min(max(align(rect.maxY), minY), screen.maxY)
-        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    private static func pixelAligned(
+        size: CGSize,
+        centerX: CGFloat,
+        scale: CGFloat,
+        clampedTo bounds: CGRect,
+        top: CGFloat
+    ) -> CGRect {
+        func aligned(_ value: CGFloat, fallback: CGFloat) -> CGFloat {
+            let scaled = value * scale
+            guard scaled.isFinite else { return fallback }
+            let result = scaled.rounded() / scale
+            return result.isFinite ? result : fallback
+        }
+
+        let widthFallback = min(max(size.width, 0), bounds.width)
+        let heightFallback = min(max(size.height, 0), bounds.height)
+        let width = min(max(aligned(size.width, fallback: widthFallback), 0), bounds.width)
+        var height = min(max(aligned(size.height, fallback: heightFallback), 0), bounds.height)
+        var minY = top - height
+        if minY < bounds.minY {
+            minY = bounds.minY
+            height = max(0, top - minY)
+        }
+        let centeredX = centerX - width / 2
+        let maxX = bounds.maxX - width
+        let x = min(max(centeredX, bounds.minX), maxX)
+        return CGRect(x: x, y: minY, width: width, height: height)
     }
 }
