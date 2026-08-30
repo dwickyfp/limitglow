@@ -9,6 +9,9 @@ public actor SnapshotCache {
     }
 
     public func storeLastGood(_ snapshot: UsageSnapshot) {
+        guard snapshot.status == .live else {
+            return
+        }
         cachedSnapshot = snapshot
     }
 
