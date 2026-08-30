@@ -29,14 +29,28 @@ struct CodexUsageParserTests {
         #expect(snapshot.windows == [WindowUsage(kind: .weekly, usedPercent: 21, resetsAt: nil)])
     }
 
+    @Test(arguments: ["{}", #"{"credit_balance":{"amount":50}}"#])
+    func rejectsPayloadsWithoutRecognizedWindows(_ json: String) {
+        #expect(throws: CodexUsageParseError.malformedPayload) {
+            try CodexUsageParser.parse(Data(json.utf8), fetchedAt: .distantPast)
+        }
+    }
+
     @Test func rejectsMalformedJSONWithPayloadFreeTypedError() {
         let secret = "token-private-value"
         let data = Data("{\"authorization\":\"\(secret)\"".utf8)
+        let error: any Error
 
-        #expect(throws: CodexUsageParseError.malformedPayload) {
-            try CodexUsageParser.parse(data, fetchedAt: .distantPast)
+        do {
+            _ = try CodexUsageParser.parse(data, fetchedAt: .distantPast)
+            Issue.record("Expected malformed payload error")
+            return
+        } catch let thrownError {
+            error = thrownError
         }
-        #expect(String(describing: CodexUsageParseError.malformedPayload).contains(secret) == false)
+
+        #expect(error as? CodexUsageParseError == .malformedPayload)
+        #expect(String(describing: error).contains(secret) == false)
     }
 
     @Test func clampsOutOfRangePercentages() throws {

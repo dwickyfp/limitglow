@@ -13,6 +13,10 @@ public enum CodexUsageParser {
             throw CodexUsageParseError.malformedPayload
         }
 
+        guard payload.primaryWindow != nil || payload.secondaryWindow != nil else {
+            throw CodexUsageParseError.malformedPayload
+        }
+
         let windows = [
             payload.primaryWindow.map {
                 WindowUsage(
