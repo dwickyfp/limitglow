@@ -7,6 +7,46 @@ import Testing
 @Suite("Notch window shell")
 struct NotchWindowControllerTests {
     @MainActor
+    @Test("compact surface is backed by a real button")
+    func compactSurfaceIsButton() {
+        let bodyType = String(reflecting: type(of: CompactView {}.body))
+        #expect(bodyType.contains("Button"))
+        #expect(bodyType.contains("PlainButtonStyle"))
+    }
+
+    @MainActor
+    @Test("escape passes through collapsed and resets after display loss")
+    func eventAndStateReset() {
+        let controller = NotchWindowController(store: UsageStore(providers: []))
+        let screen = ScreenDescriptor(frame: CGRect(x: 0, y: 0, width: 1_440, height: 900), safeAreaTopInset: 32, auxiliaryTopLeftArea: nil, auxiliaryTopRightArea: nil, backingScaleFactor: 2, isBuiltIn: true)
+        let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        controller.update(screens: [screen])
+        #expect(controller.handleLocalEvent(escape) === escape)
+        controller.expand()
+        #expect(controller.handleLocalEvent(escape) == nil)
+        controller.expand()
+        controller.panel.orderFrontRegardless()
+        controller.update(screens: [])
+        #expect(controller.panel.isVisible == false)
+        #expect(controller.presentationState == .collapsed)
+        controller.update(screens: [screen])
+        #expect(controller.panel.frame == expectedFrame(for: screen, state: .collapsed))
+    }
+
+    @MainActor
+    @Test("observer cleanup uses the injected notification center")
+    func observerCleanup() {
+        let center = TrackingNotificationCenter()
+        var controller: NotchWindowController? = NotchWindowController(
+            store: UsageStore(providers: []), notificationCenter: center
+        )
+        weak let weakController = controller
+        controller = nil
+        #expect(weakController == nil)
+        #expect(center.removalCount == 1)
+    }
+
+    @MainActor
     @Test("screen descriptors map every geometry field")
     func mapsScreenDescriptor() {
         let descriptor = ScreenDescriptor(
@@ -99,5 +139,14 @@ struct NotchWindowControllerTests {
         #expect(panel.isOpaque == false)
         #expect(panel.ignoresMouseEvents == false)
         #expect(panel.frame == CGRect(x: 10, y: 20, width: 180, height: 32))
+    }
+}
+
+private final class TrackingNotificationCenter: NotificationCenter, @unchecked Sendable {
+    private(set) var removalCount = 0
+
+    override func removeObserver(_ observer: Any) {
+        removalCount += 1
+        super.removeObserver(observer)
     }
 }

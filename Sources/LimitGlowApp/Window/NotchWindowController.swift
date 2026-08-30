@@ -38,6 +38,23 @@ struct ScreenDescriptor: Equatable {
     }
 }
 
+private final class EventCleanup: @unchecked Sendable {
+    let notificationCenter: NotificationCenter
+    nonisolated(unsafe) var notificationObserver: NSObjectProtocol?
+    nonisolated(unsafe) var localMonitor: Any?
+    nonisolated(unsafe) var globalMonitor: Any?
+
+    init(notificationCenter: NotificationCenter) {
+        self.notificationCenter = notificationCenter
+    }
+
+    deinit {
+        if let notificationObserver { notificationCenter.removeObserver(notificationObserver) }
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+    }
+}
+
 @MainActor
 final class NotchWindowController {
     static let collapsedSize = CGSize(width: 180, height: 32)
@@ -46,43 +63,29 @@ final class NotchWindowController {
 
     let panel: NotchPanel
     private let store: UsageStore
-    private var state: NotchPresentationState = .collapsed
+    private(set) var presentationState: NotchPresentationState = .collapsed
     private var selectedScreen: ScreenDescriptor?
-    nonisolated(unsafe) private var notificationObserver: NSObjectProtocol?
-    nonisolated(unsafe) private var localMonitor: Any?
-    nonisolated(unsafe) private var globalMonitor: Any?
+    private let cleanup: EventCleanup
 
     init(store: UsageStore, notificationCenter: NotificationCenter = .default) {
         self.store = store
+        cleanup = EventCleanup(notificationCenter: notificationCenter)
         panel = NotchPanel(frame: .zero)
-        notificationObserver = notificationCenter.addObserver(
+        cleanup.notificationObserver = notificationCenter.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.update(screens: NSScreen.screens.map(ScreenDescriptor.init)) }
+            Task { @MainActor in self?.update(screens: NSScreen.screens.map(ScreenDescriptor.init)) }
         }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
-            guard let self else { return event }
-            if event.type == .keyDown, event.keyCode == 53 {
-                self.collapse()
-                return nil
-            }
-            if event.type == .leftMouseDown, self.state == .expanded, event.window !== self.panel {
-                self.collapse()
-            }
-            return event
+        cleanup.localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+            self?.handleLocalEvent(event) ?? event
         }
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.collapse() }
+        cleanup.globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] _ in
+            Task { @MainActor in self?.collapse() }
         }
     }
 
-    deinit {
-        if let notificationObserver { NotificationCenter.default.removeObserver(notificationObserver) }
-        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
-        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
-    }
 
     func show(on screens: [NSScreen] = NSScreen.screens) {
         update(screens: screens.map(ScreenDescriptor.init))
@@ -93,6 +96,7 @@ final class NotchWindowController {
         guard let screen = screens.first(where: \.isBuiltIn) else {
             panel.orderOut(nil)
             selectedScreen = nil
+            presentationState = .collapsed
             return
         }
         selectedScreen = screen
@@ -100,18 +104,27 @@ final class NotchWindowController {
     }
 
     func expand() {
-        guard state != .expanded, let selectedScreen else { return }
-        state = .expanded
+        guard presentationState != .expanded, let selectedScreen else { return }
+        presentationState = .expanded
         applyGeometry(for: selectedScreen, animated: true)
         panel.makeKeyAndOrderFront(nil)
         Task { await store.refreshAll() }
     }
 
     func collapse() {
-        guard state != .collapsed, let selectedScreen else { return }
-        state = .collapsed
+        guard presentationState != .collapsed, let selectedScreen else { return }
+        presentationState = .collapsed
         applyGeometry(for: selectedScreen, animated: true)
         panel.resignKey()
+    }
+
+    func handleLocalEvent(_ event: NSEvent) -> NSEvent? {
+        if event.type == .keyDown, event.keyCode == 53, presentationState == .expanded {
+            collapse()
+            return nil
+        }
+        if event.type == .leftMouseDown, presentationState == .expanded, event.window !== panel { collapse() }
+        return event
     }
 
     static func geometryInput(
@@ -135,8 +148,8 @@ final class NotchWindowController {
     }
 
     private func applyGeometry(for screen: ScreenDescriptor, animated: Bool = false) {
-        let output = NotchGeometry.compute(input: Self.geometryInput(for: screen, state: state))
-        let content = state == .collapsed
+        let output = NotchGeometry.compute(input: Self.geometryInput(for: screen, state: presentationState))
+        let content = presentationState == .collapsed
             ? AnyView(CompactView { [weak self] in self?.expand() })
             : AnyView(ExpandedView(store: store) { [weak self] in self?.collapse() })
         let sizedContent = AnyView(

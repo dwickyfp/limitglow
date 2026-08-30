@@ -4,10 +4,12 @@ struct CompactView: View {
     let expand: () -> Void
 
     var body: some View {
-        Color.black
-            .contentShape(Rectangle())
-            .onTapGesture(perform: expand)
-            .accessibilityLabel("Show usage")
-            .accessibilityAddTraits(.isButton)
+        Button(action: expand) {
+            Color.black
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        .accessibilityLabel("Show usage")
     }
 }
