@@ -113,8 +113,8 @@ public enum NotchGeometry {
 
     private static func validAuxiliary(_ rect: CGRect?) -> CGRect? {
         guard let rect, rect.origin.x.isFinite, rect.origin.y.isFinite,
-              rect.width.isFinite, rect.height.isFinite,
-              rect.width > 0, rect.height > 0 else { return nil }
+              rect.size.width.isFinite, rect.size.height.isFinite,
+              rect.size.width > 0, rect.size.height > 0 else { return nil }
         return rect
     }
 
@@ -122,8 +122,8 @@ public enum NotchGeometry {
         CGRect(
             x: rect.origin.x.isFinite ? rect.origin.x : 0,
             y: rect.origin.y.isFinite ? rect.origin.y : 0,
-            width: finiteNonnegative(rect.width),
-            height: finiteNonnegative(rect.height)
+            width: finiteNonnegative(rect.size.width),
+            height: finiteNonnegative(rect.size.height)
         )
     }
 

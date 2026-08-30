@@ -91,14 +91,73 @@ struct NotchGeometryTests {
         }
     }
 
-    @Test("defensive inputs produce finite normalized frames")
+    @Test("defensive inputs normalize to exact finite virtual geometry")
     func defensiveInputs() {
-        let cases = [
-            input(screen: CGRect(x: CGFloat.nan, y: CGFloat.infinity, width: -20, height: 0), safeTop: CGFloat.nan, left: CGRect(x: 50, y: 0, width: -10, height: 2), right: CGRect(x: 20, y: 0, width: 5, height: 2), scale: 0, expanded: CGSize(width: CGFloat.infinity, height: -CGFloat.infinity)),
-            input(screen: CGRect(x: -20, y: -30, width: 100, height: 60), safeTop: -4, left: CGRect(x: 90, y: 30, width: 20, height: 20), right: CGRect(x: 10, y: 30, width: 20, height: 20), scale: CGFloat.nan, state: .expanded, collapsed: CGSize(width: 200, height: 100), expanded: CGSize(width: 300, height: 200))
+        let zeroOutput = NotchGeometryOutput(
+            panelFrame: .zero,
+            hitZoneFrame: .zero,
+            notchKind: .virtual
+        )
+        let clampedOutput = NotchGeometryOutput(
+            panelFrame: CGRect(x: -20, y: -30, width: 100, height: 60),
+            hitZoneFrame: CGRect(x: -20, y: -30, width: 100, height: 60),
+            notchKind: .virtual
+        )
+        let centeredOutput = NotchGeometryOutput(
+            panelFrame: CGRect(x: 666, y: 950, width: 180, height: 32),
+            hitZoneFrame: CGRect(x: 666, y: 950, width: 180, height: 32),
+            notchKind: .virtual
+        )
+        let cases: [(NotchGeometryInput, NotchGeometryOutput)] = [
+            (
+                input(
+                    screen: CGRect(x: CGFloat.nan, y: CGFloat.infinity, width: -20, height: 0),
+                    safeTop: CGFloat.nan,
+                    left: CGRect(x: 50, y: 0, width: -10, height: 2),
+                    right: CGRect(x: 20, y: 0, width: 5, height: 2),
+                    scale: 0,
+                    expanded: CGSize(width: CGFloat.infinity, height: -CGFloat.infinity)
+                ),
+                zeroOutput
+            ),
+            (
+                input(
+                    screen: CGRect(x: -20, y: -30, width: 100, height: 60),
+                    safeTop: -4,
+                    left: CGRect(x: 90, y: 30, width: 20, height: 20),
+                    right: CGRect(x: 10, y: 30, width: 20, height: 20),
+                    scale: CGFloat.nan,
+                    state: .expanded,
+                    collapsed: CGSize(width: 200, height: 100),
+                    expanded: CGSize(width: 300, height: 200)
+                ),
+                clampedOutput
+            ),
+            (
+                input(left: CGRect(x: 0, y: 950, width: -1, height: 32)),
+                centeredOutput
+            ),
+            (
+                input(left: CGRect(x: CGFloat.nan, y: 950, width: 638, height: 32)),
+                centeredOutput
+            ),
+            (
+                input(right: CGRect(x: 874, y: CGFloat.infinity, width: 638, height: 32)),
+                centeredOutput
+            ),
+            (
+                input(left: CGRect(x: 0, y: 950, width: CGFloat.nan, height: 32)),
+                centeredOutput
+            ),
+            (
+                input(right: CGRect(x: 874, y: 950, width: 638, height: CGFloat.infinity)),
+                centeredOutput
+            )
         ]
-        for value in cases {
+
+        for (value, expected) in cases {
             let result = NotchGeometry.compute(input: value)
+            #expect(result == expected)
             for frame in [result.panelFrame, result.hitZoneFrame] {
                 #expect(frame.origin.x.isFinite)
                 #expect(frame.origin.y.isFinite)
