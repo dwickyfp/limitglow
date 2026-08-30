@@ -130,12 +130,18 @@ public enum NotchGeometry {
     }
 
     private static func normalizedScreen(_ rect: CGRect) -> CGRect {
-        CGRect(
+        let normalized = CGRect(
             x: rect.origin.x.isFinite ? rect.origin.x : 0,
             y: rect.origin.y.isFinite ? rect.origin.y : 0,
             width: finiteNonnegative(rect.size.width),
             height: finiteNonnegative(rect.size.height)
         )
+        guard normalized.minX.isFinite, normalized.minY.isFinite,
+              normalized.maxX.isFinite, normalized.maxY.isFinite,
+              normalized.midX.isFinite, normalized.midY.isFinite else {
+            return .zero
+        }
+        return normalized
     }
 
     private static func normalizedSize(_ size: CGSize, within bounds: CGSize) -> CGSize {

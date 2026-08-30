@@ -240,6 +240,71 @@ struct NotchGeometryTests {
         #expect(huge.panelFrame.height.isFinite)
     }
 
+    @Test("overflowing horizontal screen extent collapses entire screen to zero")
+    func overflowingHorizontalScreenExtent() {
+        let originX = CGFloat.greatestFiniteMagnitude * 0.75
+        let result = NotchGeometry.compute(input: input(
+            screen: CGRect(
+                x: originX,
+                y: 10,
+                width: CGFloat.greatestFiniteMagnitude * 0.5,
+                height: 100
+            ),
+            safeTop: 0,
+            left: nil,
+            right: nil,
+            scale: 1
+        ))
+        let expected = CGRect.zero
+
+        #expect(result == NotchGeometryOutput(
+            panelFrame: expected,
+            hitZoneFrame: expected,
+            notchKind: .virtual
+        ))
+        expectFiniteDerivedComponents(result)
+    }
+
+    @Test("overflowing vertical screen extent collapses entire screen to zero")
+    func overflowingVerticalScreenExtent() {
+        let originY = CGFloat.greatestFiniteMagnitude * 0.75
+        let result = NotchGeometry.compute(input: input(
+            screen: CGRect(
+                x: 10,
+                y: originY,
+                width: 100,
+                height: CGFloat.greatestFiniteMagnitude * 0.5
+            ),
+            safeTop: 0,
+            left: nil,
+            right: nil,
+            scale: 1
+        ))
+        let expected = CGRect.zero
+
+        #expect(result == NotchGeometryOutput(
+            panelFrame: expected,
+            hitZoneFrame: expected,
+            notchKind: .virtual
+        ))
+        expectFiniteDerivedComponents(result)
+    }
+
+    private func expectFiniteDerivedComponents(_ output: NotchGeometryOutput) {
+        for frame in [output.panelFrame, output.hitZoneFrame] {
+            #expect(frame.origin.x.isFinite)
+            #expect(frame.origin.y.isFinite)
+            #expect(frame.width.isFinite)
+            #expect(frame.height.isFinite)
+            #expect(frame.minX.isFinite)
+            #expect(frame.minY.isFinite)
+            #expect(frame.maxX.isFinite)
+            #expect(frame.maxY.isFinite)
+            #expect(frame.midX.isFinite)
+            #expect(frame.midY.isFinite)
+        }
+    }
+
     @Test("defensive geometry matrix covers degenerate and huge finite screens")
     func defensiveGeometryMatrix() {
         let cases = [
