@@ -19,24 +19,110 @@ struct UsageStoreTests {
     @Test("One provider completing does not wait for or mutate the other")
     func independentRefresh() async {
         let claude = snapshot(provider: .claude, percent: 20, time: 2_000, status: .live)
-        let codex = snapshot(provider: .codex, percent: 70, time: 3_000, status: .stale)
         let claudeProvider = GatedUsageProvider(id: .claude)
         let codexProvider = GatedUsageProvider(id: .codex)
         let store = UsageStore(providers: [claudeProvider, codexProvider])
-        let refresh = Task { await store.refreshAll() }
-        await claudeProvider.waitUntilFetchStarted()
-        await codexProvider.waitUntilFetchStarted()
+        let claudeRefresh = Task { await store.refresh(.claude) }
+        let codexRefresh = Task { await store.refresh(.codex) }
+        await claudeProvider.waitUntilFetchStarted(0)
+        await codexProvider.waitUntilFetchStarted(0)
 
-        await claudeProvider.complete(with: .success(claude))
-        await Task.yield()
+        await claudeProvider.complete(0, with: .success(claude))
+        await claudeRefresh.value
 
         #expect(store.snapshot(for: .claude) == claude)
         #expect(store.snapshot(for: .codex) == nil)
 
-        await codexProvider.complete(with: .success(codex))
-        await refresh.value
-        #expect(store.snapshot(for: .claude) == claude)
-        #expect(store.snapshot(for: .codex) == codex)
+        await codexProvider.complete(0, with: .failure(.transport))
+        await codexRefresh.value
+    }
+
+    @Test("An older success cannot replace a newer success")
+    func olderSuccessAfterNewerSuccess() async {
+        let old = snapshot(provider: .claude, percent: 10, time: 2_100, status: .live)
+        let new = snapshot(provider: .claude, percent: 20, time: 2_200, status: .live)
+        let provider = GatedUsageProvider(id: .claude)
+        let store = UsageStore(providers: [provider])
+        let olderRefresh = Task { await store.refresh(.claude) }
+        await provider.waitUntilFetchStarted(0)
+        let newerRefresh = Task { await store.refresh(.claude) }
+        await provider.waitUntilFetchStarted(1)
+
+        await provider.complete(1, with: .success(new))
+        await newerRefresh.value
+        await provider.complete(0, with: .success(old))
+        await olderRefresh.value
+
+        #expect(store.snapshot(for: .claude) == new)
+        #expect(store.lastError(for: .claude) == nil)
+    }
+
+    @Test("An older failure cannot overwrite a newer success")
+    func olderFailureAfterNewerSuccess() async {
+        let new = snapshot(provider: .claude, percent: 30, time: 2_300, status: .live)
+        let provider = GatedUsageProvider(id: .claude)
+        let store = UsageStore(providers: [provider])
+        let olderRefresh = Task { await store.refresh(.claude) }
+        await provider.waitUntilFetchStarted(0)
+        let newerRefresh = Task { await store.refresh(.claude) }
+        await provider.waitUntilFetchStarted(1)
+
+        await provider.complete(1, with: .success(new))
+        await newerRefresh.value
+        await provider.complete(0, with: .failure(.rateLimited))
+        await olderRefresh.value
+
+        #expect(store.snapshot(for: .claude) == new)
+        #expect(store.lastError(for: .claude) == nil)
+    }
+
+    @Test("An older success cannot overwrite a newer failure")
+    func olderSuccessAfterNewerFailure() async {
+        let old = snapshot(provider: .claude, percent: 40, time: 2_400, status: .live)
+        let provider = GatedUsageProvider(id: .claude)
+        let store = UsageStore(providers: [provider])
+        let olderRefresh = Task { await store.refresh(.claude) }
+        await provider.waitUntilFetchStarted(0)
+        let newerRefresh = Task { await store.refresh(.claude) }
+        await provider.waitUntilFetchStarted(1)
+
+        await provider.complete(1, with: .failure(.rateLimited))
+        await newerRefresh.value
+        await provider.complete(0, with: .success(old))
+        await olderRefresh.value
+
+        #expect(store.snapshot(for: .claude) == nil)
+        #expect(store.lastError(for: .claude) == .rateLimited)
+    }
+
+    @Test("A provider cannot store a snapshot belonging to another provider")
+    func rejectsForeignSnapshot() async {
+        let valid = snapshot(provider: .claude, percent: 50, time: 2_500, status: .live)
+        let foreign = snapshot(provider: .codex, percent: 60, time: 2_600, status: .live)
+        let provider = StubUsageProvider(id: .claude, results: [.success(valid), .success(foreign)])
+        let store = UsageStore(providers: [provider])
+        await store.refresh(.claude)
+
+        await store.refresh(.claude)
+
+        #expect(store.snapshot(for: .claude) == valid)
+        #expect(store.lastError(for: .claude) == .transport)
+        #expect(store.snapshot(for: .codex) == nil)
+    }
+
+    @Test("The last provider with a duplicate ID wins")
+    func duplicateProviderIDsUseLastProvider() async {
+        let firstSnapshot = snapshot(provider: .claude, percent: 70, time: 2_700, status: .live)
+        let lastSnapshot = snapshot(provider: .claude, percent: 80, time: 2_800, status: .live)
+        let first = StubUsageProvider(id: .claude, results: [.success(firstSnapshot)])
+        let last = StubUsageProvider(id: .claude, results: [.success(lastSnapshot)])
+        let store = UsageStore(providers: [first, last])
+
+        await store.refresh(.claude)
+
+        #expect(store.snapshot(for: .claude) == lastSnapshot)
+        #expect(await first.fetchCount() == 0)
+        #expect(await last.fetchCount() == 1)
     }
 
     @Test("A failed provider reports a sanitized error and preserves all snapshots")
@@ -76,10 +162,10 @@ struct UsageStoreTests {
         let provider = GatedUsageProvider(id: .claude)
         let store = UsageStore(providers: [provider])
         let refresh = Task { await store.refresh(.claude) }
-        await provider.waitUntilFetchStarted()
+        await provider.waitUntilFetchStarted(0)
 
         refresh.cancel()
-        await provider.complete(with: .success(snapshot(provider: .claude, percent: 99, time: 7_000, status: .live)))
+        await provider.complete(0, with: .success(snapshot(provider: .claude, percent: 99, time: 7_000, status: .live)))
         await refresh.value
 
         #expect(store.snapshot(for: .claude) == nil)
@@ -101,9 +187,14 @@ struct UsageStoreTests {
     }
 }
 
+private enum TestProviderError: Error {
+    case exhausted
+}
+
 private actor StubUsageProvider: UsageProvider {
     nonisolated let id: ProviderID
     private var results: [Result<UsageSnapshot, ProviderFetchError>]
+    private var count = 0
 
     init(id: ProviderID, results: [Result<UsageSnapshot, ProviderFetchError>]) {
         self.id = id
@@ -111,40 +202,49 @@ private actor StubUsageProvider: UsageProvider {
     }
 
     func fetchUsage() async throws -> UsageSnapshot {
-        try results.removeFirst().get()
+        count += 1
+        guard !results.isEmpty else { throw TestProviderError.exhausted }
+        return try results.removeFirst().get()
+    }
+
+    func fetchCount() -> Int {
+        count
     }
 }
 
 private actor GatedUsageProvider: UsageProvider {
     nonisolated let id: ProviderID
-    private var fetchContinuation: CheckedContinuation<UsageSnapshot, any Error>?
-    private var startWaiters: [CheckedContinuation<Void, Never>] = []
-    private var started = false
+    private var nextRequestIndex = 0
+    private var fetchContinuations: [Int: CheckedContinuation<UsageSnapshot, any Error>] = [:]
+    private var startWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+    private var startedRequests: Set<Int> = []
 
     init(id: ProviderID) {
         self.id = id
     }
 
     func fetchUsage() async throws -> UsageSnapshot {
-        started = true
-        let waiters = startWaiters
-        startWaiters.removeAll()
-        waiters.forEach { $0.resume() }
+        let requestIndex = nextRequestIndex
+        nextRequestIndex += 1
+        startedRequests.insert(requestIndex)
+        startWaiters.removeValue(forKey: requestIndex)?.forEach { $0.resume() }
         return try await withCheckedThrowingContinuation { continuation in
-            fetchContinuation = continuation
+            fetchContinuations[requestIndex] = continuation
         }
     }
 
-    func waitUntilFetchStarted() async {
-        if started { return }
+    func waitUntilFetchStarted(_ requestIndex: Int) async {
+        if startedRequests.contains(requestIndex) { return }
         await withCheckedContinuation { continuation in
-            startWaiters.append(continuation)
+            startWaiters[requestIndex, default: []].append(continuation)
         }
     }
 
-    func complete(with result: Result<UsageSnapshot, ProviderFetchError>) {
-        let continuation = fetchContinuation
-        fetchContinuation = nil
-        continuation?.resume(with: result.mapError { $0 as any Error })
+    func complete(_ requestIndex: Int, with result: Result<UsageSnapshot, ProviderFetchError>) {
+        guard let continuation = fetchContinuations.removeValue(forKey: requestIndex) else {
+            Issue.record("No in-flight request at index \(requestIndex)")
+            return
+        }
+        continuation.resume(with: result.mapError { $0 as any Error })
     }
 }
